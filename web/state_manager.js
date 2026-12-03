@@ -39,6 +39,7 @@ export const StateManager = {
     state,
     _lastSyncedJSON: "",
     _watchdogTimer: null,
+    _watchdogGraph: null,
     _saveTimer: null,
     _pendingAnchorCanvas: null,
     _loadTimer: null,
@@ -46,6 +47,7 @@ export const StateManager = {
     _pendingWorkspaceIds: new Set(),
 
     scheduleLoadFromNode(graph) {
+        this.startWatchdog(graph);
         this._workspaceJSON.clear();this._pendingWorkspaceIds=new Set();
         clearTimeout(this._saveTimer);
         this._saveTimer = null;
@@ -81,9 +83,11 @@ export const StateManager = {
     },
 
     startWatchdog(graph) {
+        this._watchdogGraph = graph;
         if (this._watchdogTimer) return;
 
         this._watchdogTimer = setInterval(() => {
+            const graph = this._watchdogGraph;
             if (!graph) return;
             const node = this.getConfigNode(graph);
 
@@ -139,6 +143,7 @@ export const StateManager = {
     },
 
     async loadFromNode(graph) {
+        this.startWatchdog(graph);
         this._workspaceJSON.clear();this._pendingWorkspaceIds=new Set();
         clearTimeout(this._loadTimer);
         this._loadTimer = null;
@@ -151,7 +156,6 @@ export const StateManager = {
             editHistory.reset();
             this._lastSyncedJSON = "";
             editHistory.withoutRecording(()=>document.dispatchEvent(new CustomEvent("clab_state_cleared")));
-            this.startWatchdog(graph);
             return;
         }
 
@@ -168,8 +172,6 @@ export const StateManager = {
         } catch (e) {
             console.error("[CLab] Failed to parse saved state:", e);
         }
-
-        this.startWatchdog(graph);
     },
 
     async syncLocalHistoryToOutputAreas() {

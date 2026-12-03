@@ -10,6 +10,7 @@ const source = file => readFileSync(new URL(`../web/${file}`, import.meta.url), 
 
 function persistenceFixture() {
     const timers = new Map();
+    const intervals = [];
     let sequence = 0;
     let builds = 0;
     const state = { value: 'initial' };
@@ -18,13 +19,13 @@ function persistenceFixture() {
     const context = vm.createContext({
         state, window: {}, prepareConfigStorage,
         setTimeout(fn) { const id = ++sequence; timers.set(id, fn); return id; },
-        clearTimeout(id) { timers.delete(id); }, setInterval() { return 1; },
+        clearTimeout(id) { timers.delete(id); }, setInterval(fn) { intervals.push(fn); return intervals.length; },
         buildPersistedState() { builds++; return { value: state.value }; },
         serializePersistedState() { builds++; return JSON.stringify({ value: state.value }); },
     });
     vm.runInContext(source('state_manager.js'), context);
     const manager = vm.runInContext('StateManager', context);
-    return { state, graph, widget, manager, timers, context, get builds() { return builds; } };
+    return { state, graph, widget, manager, timers, intervals, context, get builds() { return builds; } };
 }
 
 test('continuous edits coalesce and a forced save flushes the latest value once', () => {
@@ -72,6 +73,52 @@ test('unchanged configuration does not write to the widget again', () => {
     h.state.value = 'changed';
     h.manager.syncToNode(h.graph);
     assert.equal(writes, 2);
+});
+
+test('the watchdog follows the latest graph instead of restoring an abandoned workflow over new edits',()=>{
+    const h=persistenceFixture(),old=h.graph,loaded=[];
+    h.manager.loadFromNode=graph=>loaded.push(graph);
+    h.manager.syncToNode(old);
+    const widget={name:'scenes_data',value:''},next={_nodes:[{type:'CLab_SystemConfig',widgets:[widget]}]};
+    h.state.value='new task and workspace';h.manager.syncToNode(next);
+    old._nodes=[];
+    h.intervals[0]();
+    assert.deepEqual(loaded,[]);assert.equal(h.state.value,'new task and workspace');assert.equal(h.intervals.length,1);
+    widget.value='{"value":"external restore"}';h.intervals[0]();assert.deepEqual(loaded,[next]);
+    loaded.length=0;next._nodes=[];h.intervals[0]();assert.deepEqual(loaded,[next]);
+});
+
+test('graph load retargets monitoring before async history reads and stale completion cannot retarget it back',async()=>{
+    const h=persistenceFixture();let finish;
+    Object.assign(h.context,{WORKSPACE_SCHEMA_VERSION:4,hydrateStateFromPersisted:parsed=>Object.assign(h.state,parsed),editHistory:{reset(){},withoutRecording:fn=>fn()},document:{dispatchEvent(){}},CustomEvent:class{}});
+    h.widget.value='{"schemaVersion":4,"value":"old"}';
+    h.manager.syncLocalHistoryToOutputAreas=()=>new Promise(resolve=>{finish=resolve;});h.manager.reloadTextHistoriesFromFiles=async()=>{};
+    const pending=h.manager.loadFromNode(h.graph);
+    assert.equal(h.manager._watchdogGraph,h.graph);
+    const next={_nodes:[{type:'CLab_SystemConfig',widgets:[{name:'scenes_data',value:'{"schemaVersion":4,"value":"new"}'}]}]};
+    h.manager.scheduleLoadFromNode(next);assert.equal(h.manager._watchdogGraph,next);
+    h.manager.syncLocalHistoryToOutputAreas=async()=>{};
+    await h.manager.loadFromNode(next);finish();await pending;
+    assert.equal(h.manager._watchdogGraph,next);assert.equal(h.state.value,'new');assert.equal(h.intervals.length,1);
+});
+
+test('afterConfigureGraph installs save and clear hooks on replacement graph instances only once',()=>{
+    const h=persistenceFixture(),flushed=[],loaded=[];let extension;
+    h.manager.flushPendingSave=graph=>flushed.push(graph);h.manager.scheduleLoadFromNode=graph=>loaded.push(graph);
+    h.context.app={graph:h.graph,registerExtension(value){extension=value;}};
+    vm.runInContext(source('main.js'),h.context);
+    const make=id=>({id,serialize(suffix){return this.id+suffix;},clear(){return this.id;}}),a=make('a'),b=make('b');
+    for(const graph of [a,b]){
+        h.context.app.graph=graph;extension.afterConfigureGraph();
+        const serialize=graph.serialize,clear=graph.clear;extension.afterConfigureGraph();
+        assert.equal(graph.serialize,serialize);assert.equal(graph.clear,clear);
+        assert.equal(graph.serialize('-saved'),graph.id+'-saved');assert.equal(flushed.at(-1),graph);
+        assert.equal(graph.clear(),graph.id);assert.equal(loaded.at(-1),graph);
+    }
+    assert.deepEqual(flushed,[a,b]);
+    const count=loaded.length;
+    h.context.app.graph=b;assert.equal(a.serialize('-inactive'),'a-inactive');a.clear();
+    assert.equal(loaded.length,count);assert.deepEqual(flushed,[a,b]);
 });
 
 test('wheel view saves debounce until idle and serialization flushes the latest camera', () => {

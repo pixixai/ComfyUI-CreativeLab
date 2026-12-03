@@ -9,6 +9,23 @@ import { setupAPIInjector } from "./api_injector.js";
 import { setupUI, togglePanel } from "./ui_panel.js"; // 【修改点】：引入 togglePanel 方法
 import { editHistory,setupEditHistory } from './components/edit_history_runtime.js';
 
+const configGraphs = new WeakSet();
+function attachConfigGraph(graph) {
+    if (configGraphs.has(graph)) return;
+    configGraphs.add(graph);
+    const serialize = graph.serialize;
+    graph.serialize = function() {
+        if (this === app.graph) StateManager.flushPendingSave(this);
+        return serialize.apply(this, arguments);
+    };
+    const clear = graph.clear;
+    graph.clear = function() {
+        const result = clear.apply(this, arguments);
+        if (this === app.graph) StateManager.scheduleLoadFromNode(this);
+        return result;
+    };
+}
+
 app.registerExtension({
     name: "ComfyUI.CLab",
 
@@ -17,11 +34,7 @@ app.registerExtension({
         setupUI();
         setupEditHistory({persist:workspaceId=>StateManager.syncToNode(app.graph,null,[workspaceId]),flush:()=>StateManager.flushPendingSave(app.graph)});
         setupAPIInjector(app);
-        const originalSerialize = app.graph.serialize;
-        app.graph.serialize = function() {
-            StateManager.flushPendingSave(this);
-            return originalSerialize.apply(this, arguments);
-        };
+        attachConfigGraph(app.graph);
         window.addEventListener('pagehide', () => StateManager.flushPendingSave(app.graph));
         window.addEventListener('keydown', event => {
             if ((event.ctrlKey || event.metaKey) && ['z', 'y'].includes(event.key.toLowerCase())) StateManager.flushPendingSave(app.graph);
@@ -67,14 +80,11 @@ app.registerExtension({
         const settingsGroup = app.menu?.settingsGroup?.element;
         if (settingsGroup) settingsGroup.before(clabGroup);
         else document.querySelector(".comfy-menu")?.appendChild(clabGroup);
+    },
 
-        // 监听图谱清空事件（切换工作流、新建工作流时触发）
-        const originalClear = app.graph.clear;
-        app.graph.clear = function() {
-            const result = originalClear.apply(this, arguments);
-            StateManager.scheduleLoadFromNode(app.graph);
-            return result;
-        };
+    afterConfigureGraph() {
+        attachConfigGraph(app.graph);
+        StateManager.scheduleLoadFromNode(app.graph);
     },
 
     // 节点加载完成时的钩子：用于打开包含配置节点的工作流时，自动恢复数据

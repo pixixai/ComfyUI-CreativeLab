@@ -65,6 +65,7 @@ export function cardWindow(container) {
                 if(!root){root=pool.take(card);if(!root){const temp=document.createElement('div');temp.innerHTML=generateSingleCardHTML(card,index,{defer:!!target||container.hasAttribute('data-clab-progressive'),shell});root=temp.firstElementChild;}created.push([root,card]);moveModuleDOM(wrapper,root);roots.set(id,root);}
                 root.style.left=`${index*range.stride}px`;
                 const selected=state.selectedCardIds.includes(id);root.classList.toggle('selected',selected);root.classList.toggle('active',selected);
+                const border=selected?'var(--clab-theme-card, #4CAF50)':'';if(root.style.borderColor!==border)root.style.borderColor=border;
                 const title=root.querySelector('.clab-card-title-input'),label=card.title||`#${index+1}`;
                 if(title&&document.activeElement!==title){title.value=label;title.size=Math.max(2,label.length);title.placeholder=title.dataset.default=`#${index+1}`;}
                 const list=root.querySelector('.clab-area-list');let added=false;
